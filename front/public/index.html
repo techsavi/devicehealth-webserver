@@ -176,6 +176,7 @@
         <h2>MQTT broker <span class="pill" id="mq-pill">…</span></h2>
         <div id="mq-body" class="meta">Connecting…</div>
       </a>
+      <div class="linkrow" id="tg-row"></div>
       <div class="foot"><a class="path" href="/mqtt/">/mqtt/</a><span class="svc"></span></div>
     </article>
   </main>
@@ -354,6 +355,41 @@
 
     refreshControls();
     setInterval(refreshControls, 15000);
+
+    // Alerts to Telegram (GET/POST /api/telegram; serve.mjs + telegram.mjs): on/off, which levels, a test.
+    // Sensitive details (addresses, accounts, paths, secrets, hidden sites) are left out of every message.
+    let tgPending = false;
+    const tgApi = (path = '', body) => fetch(`/api/telegram${path}`, body === undefined && !path ? { cache: 'no-store' }
+      : { method: 'POST', headers: { 'X-Requested-With': 'fetch', 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) })
+      .then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || j.message || `HTTP ${r.status}`); return j; });
+
+    function renderTelegram(tg, note) {
+      const el = document.getElementById('tg-row');
+      if (tgPending) return;
+      if (!tg) { el.innerHTML = ''; return; }
+      if (!tg.configured) { el.innerHTML = '<span class="led"></span>Telegram not set up (.run/telegram.json)'; return; }
+      el.innerHTML = `<span class="led ${tg.enabled ? 'on' : ''}"></span>Telegram ${tg.enabled ? 'on' : 'off'}
+        <select aria-label="Which alerts">${[['warning', 'warnings and errors'], ['critical', 'errors only']]
+          .map(([v, l]) => `<option value="${v}"${tg.minLevel === v ? ' selected' : ''}>${l}</option>`).join('')}</select>
+        <button type="button" data-act="toggle">${tg.enabled ? 'Turn off' : 'Turn on'}</button>
+        <button type="button" data-act="test">Test</button>
+        ${note ? `<span class="${note.err ? 'err' : 'note'}">${esc(note.text)}</span>`
+          : tg.lastError ? `<span class="err">Last send failed: ${esc(tg.lastError)}</span>` : ''}`;
+      const run = async (fn, ok) => {
+        tgPending = true;
+        for (const b of el.querySelectorAll('button, select')) b.disabled = true;
+        let next = tg, n = null;
+        try { next = await fn(); n = { text: next.message ?? ok }; } catch (e) { n = { text: e.message, err: true }; }
+        tgPending = false;
+        renderTelegram(next, n);
+      };
+      el.querySelector('[data-act="toggle"]').onclick = () => run(() => tgApi('', { enabled: !tg.enabled }), tg.enabled ? 'Off.' : 'On: a confirmation was sent.');
+      el.querySelector('[data-act="test"]').onclick = () => run(() => tgApi('/test', {}), 'Test message sent.');
+      el.querySelector('select').onchange = (e) => run(() => tgApi('', { minLevel: e.target.value }), 'Saved.');
+    }
+    async function refreshTelegram() { try { renderTelegram(await tgApi()); } catch { renderTelegram(null); } }
+    refreshTelegram();
+    setInterval(refreshTelegram, 30000);
 
     // Alert banner and broker tile, live from the MQTT broker (/mqtt/bus.js). × hides a warning in
     // this browser until it changes (a new occurrence or a higher level); it stays on the bus for

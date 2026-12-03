@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, openSyn
 import { networkInterfaces } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TelegramForwarder } from './telegram.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const runtime = join(root, '.run');
@@ -24,6 +25,7 @@ const childrenPath = join(runtime, 'children.json');
 const logsDir = join(runtime, 'logs');
 const maxLogBytes = 5 * 1024 * 1024;
 const busy = new Set();
+const telegram = new TelegramForwarder(runtime, (line) => console.log(line));   // alerts to Telegram (telegram.mjs)
 
 async function control(action) {
   const state = JSON.parse(readFileSync(statePath, 'utf8'));
@@ -399,11 +401,17 @@ async function watchDevices() {
       if (payload.length) set.add(topic); else set.delete(topic);
       alerts.set(name, set);
       // A device out of service: clear what it raised before (the broker drops anything new from it).
-      if (payload.length && loadDevices()[name]?.outOfService) deviceWatcher.publish(topic, '', { retain: true, qos: 1 });
+      if (payload.length && loadDevices()[name]?.outOfService) {
+        telegram.forget(topic);
+        deviceWatcher.publish(topic, '', { retain: true, qos: 1 });
+      } else telegram.onAlert(topic, payload);
     } else if (payload.toString() === 'offline' && loadDevices()[name]) {
       // Retained statuses arrive before or after the alerts: give the alerts a moment to arrive.
       setTimeout(() => {
-        for (const t of alerts.get(name) ?? []) deviceWatcher.publish(t, '', { retain: true, qos: 1 });
+        for (const t of alerts.get(name) ?? []) {
+          telegram.forget(t);   // cleared because it went offline, not because it was fixed: no "cleared" message
+          deviceWatcher.publish(t, '', { retain: true, qos: 1 });
+        }
       }, 2000);
     }
   });
@@ -617,6 +625,22 @@ async function servicesApi(request, response, path, query = new URLSearchParams(
   if (path === '/api/devices' || path.startsWith('/api/devices/')) {
     if (request.method !== 'GET' && !sameOrigin) return json(403, { error: 'Forbidden' });
     try { return await devicesApi(request, path, query, json); } catch (error) { return json(error instanceof SyntaxError ? 400 : 502, { error: error.message }); }
+  }
+  // Alerts to Telegram (telegram.mjs): GET the settings (never the token); POST {enabled?, minLevel?,
+  // clears?} to change them; POST /api/telegram/test sends a test message.
+  if (path === '/api/telegram' || path === '/api/telegram/test') {
+    if (request.method === 'GET' && path === '/api/telegram') return json(200, telegram.describe());
+    if (request.method !== 'POST') return json(404, { error: 'Not found' });
+    if (!sameOrigin) return json(403, { error: 'Forbidden' });
+    try {
+      if (path === '/api/telegram/test') {
+        if (!telegram.settings().configured) return json(400, { error: 'Telegram is not set up.' });
+        await telegram.send('🧪 Test from the local services hub: alerts will arrive here.');
+        const d = telegram.describe();
+        return json(d.lastError ? 502 : 200, { ...d, message: d.lastError ? `Not sent: ${d.lastError}` : 'Test message sent.' });
+      }
+      return json(200, telegram.update(await readBody(request)));
+    } catch (error) { return json(400, { error: error.message }); }
   }
   if (path === '/api/services' && request.method === 'GET') {
     return json(200, await Promise.all([...services.values()].map(describe)));

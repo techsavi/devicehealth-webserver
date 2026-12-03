@@ -81,6 +81,14 @@ devices ─────────► status/<client> ────────�
 - **NWS weather alerts:** TabletPanel also polls the National Weather Service every 2 minutes for its display location and publishes active alerts as `alerts/tabletpanel/nws-<id>` (`sentBy: "nws"`, plus `area`, `severity`, `urgency`, `nwsId`), expiring when the hazard ends. `critical` is reserved for Extreme and Immediate events (Tornado Warning, Extreme Wind Warning, Flash Flood Emergency), other warnings and watches are `warning`, advisories and statements `info`. The pages label them "NWS".
 - **Adding a publisher or device:** `node serve.mjs mqtt-user <name>`, then publish retained JSON alerts under `alerts/<name>/` and anything else under `devices/<name>/` (and `status/<name>` with a last will). The `/mqtt/` page shows a `mosquitto_pub` example.
 
+### Alerts to Telegram
+
+`serve.mjs` can forward the alerts on the bus to a Telegram chat (`telegram.mjs`). It is off until switched on from the MQTT broker tile, which also picks the levels (warnings and errors, or errors only) and sends a test message.
+
+- **Set up:** `.run/telegram.json` (local, never in git) holds the bot: `{"token": "...", "chatId": ...}`, plus the settings the tile changes (`enabled`, `minLevel`, `clears`), `skipSources` (default `["measureio"]`: it sends its own Telegram messages) and an optional `link` to add to each message.
+- **What is sent:** one message when an alert first appears or its level rises, and "Cleared" when its source clears it. Nothing when only its wording changes, when the broker replays retained alerts after a restart (`.run/telegram-state.json` remembers what was sent), when the hub clears a device's alerts because it went offline, or for a device out of service. Alerts that were already active when it was switched on aren't sent.
+- **Sensitive details are left out**, since messages pass through Telegram's servers: alerts whose details are sensitive in themselves go out as a fixed sentence (SSH logins without the account or address, a hidden site without its path, an open port without its number, the server being unreachable without the connection error), measureio's without project names, and every message is scrubbed of IP addresses, emails, account@host, Tailscale and local host names, file paths, URL paths and anything that looks like a password or token. The "How to fix" steps are never sent. The dashboard keeps the full details.
+
 ## IoT devices
 
 Raspberry Pis and NodeMCUs (and other devices) report over MQTT the same way: `status/<name>` (`online`, `offline` as the last will) and a retained `devices/<name>/health` every 30 s whose `"kind"` says what they are (`raspberry-pi`, `nodemcu`). The **IoT Devices** tile lists them one line each, grouped by kind (status, name, subtitle, then temperature and CPU for a Pi, Wi-Fi signal for a NodeMCU, or the problem; a NodeMCU whose sketch publishes a retained `devices/<name>/wifi` reading `{dbm, pct, ssid, bssid, channel, at}`, like `../Arduino/nodemcu_nodisp` every 5 s, shows it live as signal bars, dBm and %); clicking it opens **`/devices/`**, the status and management page, with a section per kind:
@@ -144,6 +152,7 @@ Restart the stack after changing a `.caddy` file (Caddy runs without its admin A
 - `front/public/index.html`: the tiles page, with the live alert banner and the Send alert tile
 - `front/public/mqtt/`: the MQTT details page and `bus.js`, the pages' shared MQTT subscriber
 - `front/public/devices/`: the IoT devices status and management page
+- `telegram.mjs`: forwards alerts to Telegram, with sensitive details redacted
 - `serve.mjs`: starts, stops and supervises Caddy and the services; `mqtt-user` creates broker logins; `/api/alerts` publishes manual alerts
 - `services.example.json`: the services to run, with their commands and health URLs (copy to `services.json`, which is local)
 - `front/local/`: this PC's own routes and tiles (local, see [This PC's own services](#this-pcs-own-services))
